@@ -19,6 +19,7 @@ from astropy.wcs import WCS
 from scipy.ndimage import map_coordinates
 
 import display_scale
+import unwise_stretch
 import cache_optical_finders as optical
 import cache_finder_blinks as blinks
 
@@ -108,7 +109,9 @@ def inspect_image(image):
     h,w = rgba.shape[:2]
     if min(h,w)<5:
         raise NoImage('Cutout too small')
-    center = rgba[h//2-h//10:h//2+h//10+1,w//2-w//10:w//2+w//10+1,:]
+    # Native unWISE fields can be only five pixels across.
+    dy,dx=max(1,h//10),max(1,w//10)
+    center = rgba[h//2-dy:h//2+dy+1,w//2-dx:w//2+dx+1,:]
     if (rgba[:,:,3]>0).mean()<.72 or (center[:,:,3]>0).mean()<.94:
         raise NoImage('Target is in a coverage gap')
     rgb = rgba[:,:,:3]
@@ -123,22 +126,22 @@ def adjusted(field,card,data):
         for i in range(getattr(im,'n_frames',1)):
             im.seek(i)
             frames.append(im.convert('RGB'))
-    inverted=card['key']=='unwise' and len(frames)>1
-    frames=display_scale.normalize(frames,card['fov'],card['marker'],inverted)
+    frames=display_scale.normalize(frames,card['fov'],card['marker'])
     if len(frames)==1:
         buf=BytesIO()
         frames[0].save(buf,'PNG')
         encoded=buf.getvalue()
-    elif inverted:
-        import registered_blink
-        encoded,_=registered_blink.encode(frames)
     else:
         encoded=blinks.encode(frames)
-    dest=field.folder/'media'/(sha256(encoded).hexdigest()[:24]+('.gif' if len(frames)>1 else '.png'))
-    if not dest.exists():write(dest,encoded)
-    return {**card,'path':str(dest),'scaling':display_scale.VERSION}
+    return save_media(field,card,encoded,display_scale.VERSION)
 
-def media(field, key, title, bands, epochs, source, data, *, width=None, center=None, note='', point=None):
+def save_media(field,card,encoded,scaling):
+    suffix='.gif' if len(card['epochs'])>1 else '.png'
+    dest=field.folder/'media'/(sha256(encoded).hexdigest()[:24]+suffix)
+    if not dest.exists():write(dest,encoded)
+    return {**card,'path':str(dest),'scaling':scaling}
+
+def media(field, key, title, bands, epochs, source, data, *, width=None, center=None, note='', point=None, stretch=None):
     width=width or field.width
     with Image.open(BytesIO(data)) as image:
         count = getattr(image,'n_frames',1)
@@ -152,6 +155,9 @@ def media(field, key, title, bands, epochs, source, data, *, width=None, center=
             previous=rgb.tobytes()
     card=dict(key=key,title=title,bands=bands,epochs=epochs,source=source,
               fov=width,marker=point or marker(field,center or (field.ra,field.dec),width),note=note)
+    if stretch is not None:
+        # An RGB or monochrome contrast pass would undo the joint W1/W2 stretch.
+        return save_media(field,dict(card,stretch=stretch),data,unwise_stretch.SCALING)
     return adjusted(field,card,data)
 
 def render(field,key,title,frames,bands,epochs,source,**extra):

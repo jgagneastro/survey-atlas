@@ -3,6 +3,7 @@ import argparse
 import re
 import shutil
 import display_scale
+import unwise_stretch
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from functools import partial
 import fcntl
@@ -60,6 +61,11 @@ def view(field, refresh):
             put_json(state_file,dict(target=field.target,radius=field.radius,cards={**previous,**{k:{**v,'path':Path(v['path']).name} for k,v in cards.items()}},checks=checks))
         event('card',card=card)
     for key,item in previous.items():
+        blink=key=='unwise' and len(item['epochs'])==2
+        if blink and item.get('scaling')!=unwise_stretch.SCALING:
+            # Legacy RGB pixels cannot recover the relative W1/W2 gains.
+            checks.pop('unwise',None)
+            continue
         path=field.folder/'media'/Path(item['path']).name
         if path.is_file():
             try:
@@ -70,7 +76,7 @@ def view(field, refresh):
                 if key!='unwise' and item.get('fov')!=field.width:continue
                 if key=='unwise' and item.get('fov') not in (field.unwise_width,field.width):continue
                 current={**item,'path':str(path)}
-                if item.get('scaling')!=display_scale.VERSION:
+                if not blink and item.get('scaling')!=display_scale.VERSION:
                     current=adjusted(field,current,path.read_bytes())
                 publish(current)
             except (OSError,ValueError):pass

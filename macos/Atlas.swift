@@ -99,7 +99,7 @@ final class Gallery: ObservableObject {
         if let other=unwiseFOV, abs(other-Double(width))>0.001 {
             summary += "   ·   unWISE \(other.formatted())″"
         }
-        return summary + "   ·   10″ contrast radius"
+        return summary
     }
     func chooseRadius(_ value: Int) {
         radiusText=String(value)
@@ -509,7 +509,8 @@ struct Detail: View {
                         Text(card.product.title).font(.title2.bold())
                         if let target=model.target { Text(target.title).foregroundStyle(muted).font(.title3).lineLimit(1) }
                     }
-                    Text("\(bands)   ·   \(active.product.fov.formatted())″ field   ·   N ↑    E ←   ·   10″ contrast radius").foregroundStyle(muted)
+                    let contrast = card.id == "unwise" && card.animated ? "Center-weighted + zscale" : "10″ contrast radius"
+                    Text("\(bands)   ·   \(active.product.fov.formatted())″ field   ·   N ↑    E ←   ·   \(contrast)").foregroundStyle(muted)
                 }
                 Spacer()
                 Button("Done") { model.selected=nil }.keyboardShortcut(.cancelAction)
@@ -620,7 +621,7 @@ struct Home: View {
                     VStack(alignment:.leading,spacing:4) {
                         Text(t.coordinates).font(.system(size:12,design:.monospaced)).textSelection(.enabled)
                         Text(model.fieldSummary).foregroundStyle(muted).font(.system(size:12))
-                            .help("North up, east left. Display scaling uses pixels within 10″ of the target when they have usable contrast.")
+                            .help("North up, east left. unWISE blinks share one center-weighted scale across both bands and epochs. Other surveys use a 10″ contrast radius where possible.")
                     }.fixedSize()
                     Spacer()
                     if model.loading { ProgressView().controlSize(.small) }
@@ -633,7 +634,7 @@ struct Home: View {
                                 .buttonStyle(.plain).foregroundStyle(mint).popover(isPresented:$showIssues) {
                                     VStack(alignment:.leading,spacing:10) {
                                         Text("Archive coverage").font(.headline)
-                                        Text("Crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. Contrast is set within 10″ of the reference position, with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
+                                        Text("Crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. unWISE blinks use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
                                         if !model.issues.isEmpty { Divider() }
                                         ForEach(model.issues,id:\.self) { issue in Text(issue).font(.callout) }
                                     }.padding(18).frame(width:385)

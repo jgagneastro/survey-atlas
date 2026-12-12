@@ -21,6 +21,7 @@ import cache_finder_blinks as blink
 import cache_optical_finders as optical
 from mocaviz import local_optical as cached
 import registered_blink
+import unwise_stretch
 from core import (NoImage, composites, fetch, get_json, inspect_image, interval, iso,
                   media, put_json, render, reproject, write)
 
@@ -131,11 +132,14 @@ def local_still(field,key):
             try: return media(field,key,NAMES[key],bands,[epoch],'Vetting finder cache',path.read_bytes(),center=(d['ra'],d['dec']))
             except NoImage: continue
 
+UNWISE_NOTE = 'Shared W1/W2 stretch · center-weighted + zscale · 2.75″ pixels'
+
 def unwise(field):
     paths=registered_blink.fetch_bundles(field.ra,field.dec,field.unwise_side,field.folder/'unwise')
     data,doc=registered_blink.render([registered_blink.load_release(p) for p in paths],field.ra,field.dec,field.unwise_side)
-    return media(field,'unwise','unWISE','W1 / W2',doc['dates'],'NEO1 and NEO11 minus NEO5',data,width=field.unwise_width,
-                 note='Multi-year stacks · 2.75″ native pixels')
+    card=media(field,'unwise','unWISE','W1 / W2',doc['dates'],'NEO1 and NEO11 minus NEO5',data,width=field.unwise_width,
+               note=UNWISE_NOTE,stretch=doc['stretch'])
+    return dict(card,tile=doc['tile'])
 
 def static_optical(field):
     raw=field.folder/'raw'
@@ -272,14 +276,20 @@ def cached_unwise(field):
     d=get_json(base/(field.key+'.json'))
     if not d or d.get('profile')!='unwise-neo1-neo5-neo11-50as-v1':return None
     try:
+        stretch=d.get('stretch')
+        if (not isinstance(stretch,dict) or stretch.get('renderer')!=unwise_stretch.RENDERER
+                or stretch.get('mode')!=unwise_stretch.MODE):
+            return None
+        data=(base/(field.key+'.gif')).read_bytes()
+        if hashlib.sha256(data).hexdigest()!=d.get('gif_sha256'):return None
         w=d['wcs'];dx,dy=optical.position_offset(field.ra,field.dec,w['CRVAL1'],w['CRVAL2'])
         x=(w['CRPIX1']-.5+dx/2.75)/w['NAXIS1']
         y=(w['NAXIS2']-w['CRPIX2']+.5+dy/2.75)/w['NAXIS2']
         if not (.08<x<.92 and .08<y<.92):return None
         epochs=[interval([iso(a),iso(b)]) for a,b in d['mjds']]
-        obj=media(field,'unwise','unWISE','W1 / W2',epochs,'NEO1 and NEO11 minus NEO5',
-                  (base/(field.key+'.gif')).read_bytes(),width=w['NAXIS1']*2.75,point=[x,y],note='Multi-year stacks · native pixels')
-        return {**obj,'marker':[x,y]}
+        card=media(field,'unwise','unWISE','W1 / W2',epochs,'NEO1 and NEO11 minus NEO5',
+                   data,width=w['NAXIS1']*2.75,point=[x,y],note=UNWISE_NOTE,stretch=stretch)
+        return dict(card,tile=d.get('tile'))
     except (KeyError,TypeError,ValueError,OSError,NoImage):return None
 
 # The viewer has its own image layers, including surveys absent from the

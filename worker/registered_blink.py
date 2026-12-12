@@ -3,13 +3,11 @@ import argparse
 from dataclasses import dataclass
 import gzip
 import hashlib
-import importlib.util
 from io import BytesIO
 import json
 from pathlib import Path
 import re
 import struct
-import sys
 import tarfile
 
 from astropy.io import fits
@@ -17,6 +15,8 @@ from astropy.wcs import WCS
 from astropy.time import Time
 import numpy as np
 from PIL import Image
+
+import unwise_stretch
 
 
 PATTERN = re.compile(r"unwise-(\d{4}[pm]\d{3})-w([12])-(img|invvar)-m\.fits(?:\.gz)?")
@@ -95,23 +95,6 @@ def sample_tile(releases, sky):
     return frames, dates
 
 
-def color_frame(flux,limits=None):
-    valid = np.isfinite(flux)
-    c = flux.shape[1] // 2
-    if not valid[:, c-1:c+2, c-1:c+2].all() or valid.mean() < .85:
-        raise ValueError("Insufficient valid pixels")
-    lower,upper=limits if limits is not None else central_limits(flux[None,...])
-    if np.any(upper <= lower):
-        raise ValueError("No usable contrast")
-    levels = np.where(valid, np.clip((flux-lower)/(upper-lower), 0, 1), 0)
-    red = levels[0]
-    blue = .2*red + .8*levels[1]
-    green = (red+blue)/2
-    rgb = np.rint(255*(1-np.stack([red, green, blue], axis=-1))).astype(np.uint8)
-    rgb[~np.all(valid, axis=0)] = [54,44,64]
-    return Image.fromarray(rgb)
-
-
 def encode(frames):
     # Full raster + local palette per frame allows a player to pause on either exact frame.
     size = frames[0].size
@@ -134,31 +117,30 @@ def encode(frames):
     return bytes(out), ranges
 
 
-def central_limits(frames):
-    import display_scale
-    width=frames.shape[-1]*2.75
-    samples=[np.concatenate([display_scale.sample(p,width) for p in band]) for band in frames.transpose(1,0,2,3)]
-    lo=np.array([max(-50.,np.min(s)) for s in samples])
-    hi=np.array([min(500.,np.max(s)) for s in samples])
-    return lo[:,None,None],hi[:,None,None]
-
-def render(releases, ra, dec, side=51):
+def select_tile(releases, ra, dec, side, *, tile_id=None, reference=None):
+    """Choose the same tile and joint display levels for the blink and band views."""
     sky = grid(ra, dec, side)
     results = []
     issues = []
     for tile in sorted(set.intersection(*(set(r) for r in releases))):
+        if tile_id is not None and tile != tile_id:
+            continue
         try:
             flux, dates = sample_tile([r[tile] for r in releases], sky)
-            limits=central_limits(flux)
-            rgb = [color_frame(im,limits) for im in flux]
+            levels, valid, stretch = unwise_stretch.display_levels(flux, reference)
         except (ValueError, KeyError) as exc:
             issues.append(str(exc))
             continue
-        coverage = np.isfinite(flux).all(axis=1).mean(axis=(1,2))
-        results.append((float(coverage.min()), tile, rgb, dates, coverage))
+        coverage = valid.mean(axis=(1,2))
+        results.append((float(coverage.min()), tile, dates, coverage, levels, valid, stretch))
     if not results:
-        raise ValueError("No usable common tile: "+", ".join(sorted(set(issues))))
-    _, tile, frames, dates, coverage = max(results, key=lambda r:r[0])
+        raise ValueError("No usable common tile" + (": "+", ".join(sorted(set(issues))) if issues else ""))
+    return max(results, key=lambda r:r[0])[1:]
+
+
+def render(releases, ra, dec, side=51):
+    tile, dates, coverage, levels, valid, stretch = select_tile(releases, ra, dec, side)
+    frames = unwise_stretch.color_frames(levels, valid)
     gif, ranges = encode(frames)
     with Image.open(BytesIO(gif)) as check:
         assert check.n_frames == 2 and check.info["loop"] == 0 and check.info["duration"] == 500
@@ -166,7 +148,7 @@ def render(releases, ra, dec, side=51):
         check.seek(1)
         if np.array_equal(first, np.array(check.convert("RGB"))):
             raise ValueError("Identical rendered epochs")
-    meta = dict(tile=tile, releases=["neo1","neo5","neo11"], bands=["W1","W2"], size=side, scale=2.75,
+    meta = dict(tile=tile, stretch=stretch, releases=["neo1","neo5","neo11"], bands=["W1","W2"], size=side, scale=2.75,
                 center=[ra,dec], delay_ms=500, ranges=ranges, mjd_bounds=dates,
                 dates=["–".join(Time(t,format="mjd").isot[:10] for t in bounds) for bounds in dates],
                 years=[round(float(Time(np.mean(b),format="mjd").jyear),5) for b in dates],

@@ -172,15 +172,18 @@ def optical(field,card,add):
             add(filters.band_name(key,b),'Coadd',mono(plane),'Deep stacks',s.NAMES[key]+' · science FITS')
         except (NoImage,s.optical.NoCoverage,OSError,KeyError,ValueError,StopIteration):continue
 
-def unwise(field,add):
+def unwise(field,card,add):
     library=s.registered_blink
     releases=[library.load_release(p) for p in library.fetch_bundles(field.ra,field.dec,field.unwise_side,field.folder/'unwise')]
-    _,doc=library.render(releases,field.ra,field.dec,field.unwise_side)
-    flux,dates=library.sample_tile([r[doc['tile']] for r in releases],library.grid(field.ra,field.dec,field.unwise_side))
-    for i,planes in enumerate(flux):
+    _,dates,_,levels,valid,stretch=library.select_tile(
+        releases,field.ra,field.dec,field.unwise_side,tile_id=card.get('tile'),reference=card.get('stretch'))
+    for i,planes in enumerate(levels):
         for b,plane in enumerate(planes):
-            add('W'+str(b+1),interval([iso(v) for v in dates[i]]),mono(plane,field.unwise_width),f'Epoch {i+1}',
-                'unWISE · '+('NEO1' if not i else 'NEO11 minus NEO5')+' · native pixels',field.unwise_width)
+            pixels=np.uint8(np.rint(255*plane))
+            pixels[~valid[i]]=0
+            add('W'+str(b+1),interval([iso(v) for v in dates[i]]),Image.fromarray(pixels),f'Epoch {i+1}',
+                'unWISE · '+('NEO1' if not i else 'NEO11 minus NEO5')+' · native pixels',field.unwise_width,
+                stretch=stretch)
 
 def missions(field,card,add):
     key=card['key'];sky=field.sky
@@ -227,10 +230,10 @@ def missions(field,card,add):
 def load_details(field,card,emit):
     key=card['key'];source=card['source']
     sent=set();issues=[]
-    def add(b,dt,im,group,provenance,width=None):
+    def add(b,dt,im,group,provenance,width=None,stretch=None):
         seed=sha256(im.tobytes()+b.encode()).hexdigest()[:18]
         if seed in sent:return
-        product=render(field,'band-'+seed,card['title'],[im],b,[dt],provenance,width=width,note=group)
+        product=render(field,'band-'+seed,card['title'],[im],b,[dt],provenance,width=width,note=group,stretch=stretch)
         sent.add(seed)
         emit(product)
     def parallel(tasks,fn):
@@ -255,7 +258,7 @@ def load_details(field,card,emit):
     if key in ('ps1','nsc','des','ukidss','uhs') and not source.startswith(('CDS/','VOXASTRO/','wfau.')):
         optical(field,card,add)
     elif key=='unwise' and not source.startswith('CDS/'):
-        unwise(field,add)
+        unwise(field,card,add)
     elif key in ('2mass','dss','sdss','spitzer','spherex','ztf','euclid') and source.startswith('IRSA'):
         missions(field,card,add)
     elif key in s.VIEWER:
