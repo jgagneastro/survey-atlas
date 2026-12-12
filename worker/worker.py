@@ -4,6 +4,7 @@ import re
 import shutil
 import display_scale
 import unwise_stretch
+import gaia_registration as gaia
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from functools import partial
 import fcntl
@@ -45,6 +46,7 @@ def view(field, refresh):
     state=get_json(state_file) or {}
     if state.get('radius',25)!=field.radius:state={}
     previous=state.get('cards',{})
+    retry_registration=False
     cards={}
     checks=state.get('checks',{})
     now=time.time()
@@ -66,6 +68,13 @@ def view(field, refresh):
             # Legacy RGB pixels cannot recover the relative W1/W2 gains.
             checks.pop('unwise',None)
             continue
+        if blink and not gaia.valid(item.get('registration'),item.get('tile')):
+            checks.pop('unwise',None)
+            if item.get('registration') is not None:
+                continue
+            # Keep a usable archive-WCS card visible while requesting a Gaia tie.
+            item=dict(item,note=s.unwise_note(None))
+            retry_registration=True
         path=field.folder/'media'/Path(item['path']).name
         if path.is_file():
             try:
@@ -86,7 +95,11 @@ def view(field, refresh):
         if key in cards:continue
         try:publish(s.registered(field,key,roots) or s.local_still(field,key))
         except (ValueError,OSError,KeyError,NoImage):pass
-    if 'unwise' not in cards:publish(s.cached_unwise(field))
+    if retry_registration or 'unwise' not in cards or len(cards['unwise']['epochs'])<2:
+        cached=s.cached_unwise(field)
+        if cached:
+            publish(cached)
+            retry_registration=False
     # Job keys refer to independent archive operations, including attempts to
     # upgrade an existing still. Reopening a target can immediately replay it.
     jobs={}
@@ -122,7 +135,7 @@ def view(field, refresh):
         if refresh or k not in cards or len(cards[k]['epochs'])<2:
             queue(k,s.NAMES[k],partial(attempt,partial(s.local_ir,field,k),partial(mosaic,k)))
     queue('vhs','VHS',partial(mosaic,'vhs'))
-    if 'unwise' not in cards or len(cards['unwise']['epochs'])<2:
+    if retry_registration or 'unwise' not in cards or len(cards['unwise']['epochs'])<2:
         queue('unwise','unWISE',partial(attempt,partial(s.unwise,field),partial(mosaic,'unwise')))
     for key,fn in [('spherex',spherex),('ztf',ztf)]:
         # Retrieve a survey mosaic independently of the epoch archive.

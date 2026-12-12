@@ -176,7 +176,8 @@ def unwise(field,card,add):
     library=s.registered_blink
     releases=[library.load_release(p) for p in library.fetch_bundles(field.ra,field.dec,field.unwise_side,field.folder/'unwise')]
     _,dates,_,levels,valid,stretch=library.select_tile(
-        releases,field.ra,field.dec,field.unwise_side,tile_id=card.get('tile'),reference=card.get('stretch'))
+        releases,field.ra,field.dec,field.unwise_side,tile_id=card.get('tile'),reference=card.get('stretch'),
+        registration=card.get('registration'),native_grid=card.get('native_grid'))
     for i,planes in enumerate(levels):
         for b,plane in enumerate(planes):
             pixels=np.uint8(np.rint(255*plane))
@@ -234,6 +235,9 @@ def load_details(field,card,emit):
         seed=sha256(im.tobytes()+b.encode()).hexdigest()[:18]
         if seed in sent:return
         product=render(field,'band-'+seed,card['title'],[im],b,[dt],provenance,width=width,note=group,stretch=stretch)
+        if key=='unwise' and stretch is not None:
+            # Vetting blinks keep their archived TAN pixel center, which can be off-center.
+            product.update(marker=card['marker'],registration=card.get('registration'))
         sent.add(seed)
         emit(product)
     def parallel(tasks,fn):

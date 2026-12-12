@@ -21,6 +21,7 @@ import cache_finder_blinks as blink
 import cache_optical_finders as optical
 from mocaviz import local_optical as cached
 import registered_blink
+import gaia_registration as gaia
 import unwise_stretch
 from core import (NoImage, composites, fetch, get_json, inspect_image, interval, iso,
                   media, put_json, render, reproject, write)
@@ -134,12 +135,17 @@ def local_still(field,key):
 
 UNWISE_NOTE = 'Shared W1/W2 stretch · center-weighted + zscale · 2.75″ pixels'
 
+def unwise_note(reg):
+    label = f"Gaia DR3 · {reg['reference_count']} references" if reg else "Archive WCS · no Gaia alignment"
+    return f"{label} · {UNWISE_NOTE}"
+
 def unwise(field):
     paths=registered_blink.fetch_bundles(field.ra,field.dec,field.unwise_side,field.folder/'unwise')
-    data,doc=registered_blink.render([registered_blink.load_release(p) for p in paths],field.ra,field.dec,field.unwise_side)
+    data,doc=registered_blink.render([registered_blink.load_release(p) for p in paths],field.ra,field.dec,field.unwise_side,
+                                     cache=field.folder.parent/gaia.VERSION,allow_native=True)
     card=media(field,'unwise','unWISE','W1 / W2',doc['dates'],'NEO1 and NEO11 minus NEO5',data,width=field.unwise_width,
-               note=UNWISE_NOTE,stretch=doc['stretch'])
-    return dict(card,tile=doc['tile'])
+               note=unwise_note(doc['registration']),stretch=doc['stretch'])
+    return dict(card,tile=doc['tile'],registration=doc['registration'])
 
 def static_optical(field):
     raw=field.folder/'raw'
@@ -276,20 +282,24 @@ def cached_unwise(field):
     d=get_json(base/(field.key+'.json'))
     if not d or d.get('profile')!='unwise-neo1-neo5-neo11-50as-v1':return None
     try:
+        reg=d.get('registration')
+        if not gaia.valid(reg,d.get('tile'),d['mjds']):return None
         stretch=d.get('stretch')
         if (not isinstance(stretch,dict) or stretch.get('renderer')!=unwise_stretch.RENDERER
                 or stretch.get('mode')!=unwise_stretch.MODE):
             return None
         data=(base/(field.key+'.gif')).read_bytes()
         if hashlib.sha256(data).hexdigest()!=d.get('gif_sha256'):return None
-        w=d['wcs'];dx,dy=optical.position_offset(field.ra,field.dec,w['CRVAL1'],w['CRVAL2'])
+        w=d['wcs']
+        if w['NAXIS1']!=19 or w['NAXIS2']!=19:return None
+        dx,dy=optical.position_offset(field.ra,field.dec,w['CRVAL1'],w['CRVAL2'])
         x=(w['CRPIX1']-.5+dx/2.75)/w['NAXIS1']
         y=(w['NAXIS2']-w['CRPIX2']+.5+dy/2.75)/w['NAXIS2']
         if not (.08<x<.92 and .08<y<.92):return None
         epochs=[interval([iso(a),iso(b)]) for a,b in d['mjds']]
         card=media(field,'unwise','unWISE','W1 / W2',epochs,'NEO1 and NEO11 minus NEO5',
-                   data,width=w['NAXIS1']*2.75,point=[x,y],note=UNWISE_NOTE,stretch=stretch)
-        return dict(card,tile=d.get('tile'))
+                   data,width=w['NAXIS1']*2.75,point=[x,y],note=unwise_note(reg),stretch=stretch)
+        return dict(card,tile=d['tile'],registration=reg,native_grid=w)
     except (KeyError,TypeError,ValueError,OSError,NoImage):return None
 
 # The viewer has its own image layers, including surveys absent from the

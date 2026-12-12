@@ -15,6 +15,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'worker'))
 import core
+import gaia_registration as gaia
 import details
 import registered_blink as blink
 import surveys
@@ -80,8 +81,13 @@ class CacheTests(unittest.TestCase):
             np.random.default_rng(42).normal(size=(2, 2, 19, 19)))
         self.gif, _ = blink.encode(stretch.color_frames(self.levels, self.valid))
         self.dates = [[55100, 56000], [58500, 60300]]
+        self.reg = dict(version=gaia.VERSION, tile="0450p300", mjds=self.dates,
+                        applied_shift_xy_pixels=np.zeros((2,2,2)).tolist(),
+                        displacement_uncertainty_mas=[10., 20.], reference_count=14)
         self.card = core.media(self.field, 'unwise', 'unWISE', 'W1 / W2', ['A','B'],
                                'unWISE', self.gif, width=self.field.unwise_width, stretch=self.meta)
+
+        self.card.update(tile=self.reg['tile'],registration=self.reg)
 
     def test_vetting_version_and_checksum(self):
         folder = self.home / 'Documents/Vetting/unWISE/GIFs'
@@ -94,7 +100,18 @@ class CacheTests(unittest.TestCase):
                 core.put_json(folder/'123.json', dict(doc, stretch=old))
                 self.assertIsNone(surveys.cached_unwise(self.field))
             core.put_json(folder/'123.json', dict(doc, stretch=self.meta))
+            self.assertIsNone(surveys.cached_unwise(self.field))
+            for broken in (dict(self.reg, tile='0450p301'), dict(self.reg,reference_count=4),
+                           dict(self.reg, mjds=[[0,1],[1,2]]),
+                           dict(self.reg, applied_shift_xy_pixels=[0.1])):
+                core.put_json(folder/'123.json', dict(doc, stretch=self.meta,
+                              tile=self.reg['tile'], registration=broken))
+                self.assertIsNone(surveys.cached_unwise(self.field))
+            core.put_json(folder/'123.json', dict(doc, stretch=self.meta,
+                          tile=self.reg['tile'], registration=self.reg))
             fresh = surveys.cached_unwise(self.field)
+            self.assertEqual(fresh['native_grid'],doc['wcs'])
+            self.assertEqual(fresh['registration'],self.reg)
             self.assertEqual(Path(fresh['path']).read_bytes(), self.gif)
             self.assertEqual(fresh['scaling'], stretch.SCALING)
             core.write(folder/'123.gif', self.gif + b'x')
@@ -102,12 +119,15 @@ class CacheTests(unittest.TestCase):
 
     def test_band_views_keep_exact_joint_levels(self):
         panels = []
+        self.card['marker'] = [.48, .52]
         selected = ('tile', self.dates, None, self.levels, self.valid, self.meta)
         with patch.object(blink, 'fetch_bundles', return_value=[]), \
-             patch.object(blink, 'select_tile', return_value=selected), \
+             patch.object(blink, 'select_tile', return_value=selected) as select, \
              patch.object(core.display_scale, 'normalize', side_effect=AssertionError):
             self.assertEqual(details.load_details(self.field, self.card, panels.append), [])
         self.assertEqual(len(panels), 4)
+        self.assertEqual(select.call_args.kwargs['registration'],self.reg)
+        self.assertTrue(all(p['marker']==[.48,.52] for p in panels))
         for item, plane in zip(panels, self.levels.reshape(4, 19, 19)):
             with Image.open(item['path']) as image:
                 np.testing.assert_array_equal(np.asarray(image), np.rint(255*plane))
@@ -118,7 +138,7 @@ class CacheTests(unittest.TestCase):
             '2mass','dss','sdss','spitzer','optical','ps1-visits','nsc-visits','uhs','ukidss',
             'vhs','unwise','spherex-mosaic','spherex-visits','ztf-mosaic','ztf-visits','euclid']
         checks = {k: dict(status='empty', at=time.time()) for k in keys}
-        old = dict(self.card, scaling=core.display_scale.VERSION)
+        old = dict(self.card, registration=None)
         core.put_json(self.home/'gallery.json', dict(cards={'unwise': old}, checks=checks))
         core.put_json(self.home/'survey-footprints.json', [])
         with patch.object(worker, 'event'), patch.object(worker, 'adjusted', side_effect=AssertionError), \

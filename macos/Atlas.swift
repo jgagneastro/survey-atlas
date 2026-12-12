@@ -31,6 +31,14 @@ struct Product: Decodable {
     let marker: [Double]
     let fov: Double
 
+    struct Alignment: Decodable { let reference_count: Int }
+    let registration: Alignment?
+
+    var filterLabel: String {
+        guard key == "unwise", epochs.count == 2 else { return bands }
+        return bands + (registration != nil ? " · Gaia DR3" : " · Archive WCS")
+    }
+
     func caption(_ index: Int) -> String {
         let label = epochs[index]
         if label.hasSuffix(" · survey span") {
@@ -318,7 +326,7 @@ struct Tile: View {
                         Text(card.product.caption(index))
                             .font(.system(size:11.5,weight:.medium,design:.rounded).monospacedDigit())
                             .foregroundStyle(card.animated ? mint : Color.white.opacity(0.93))
-                        Text(card.product.bands).font(.system(size:11)).foregroundStyle(muted)
+                        Text(card.product.filterLabel).font(.system(size:11)).foregroundStyle(muted)
                     }.lineLimit(1).minimumScaleFactor(0.73)
                         .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,9).frame(height:39)
                 }.frame(width:side).background(panel).clipShape(RoundedRectangle(cornerRadius:9))
@@ -326,7 +334,7 @@ struct Tile: View {
             }
         }.buttonStyle(.plain)
             .help("\(card.product.source)\n\(card.product.epochs.joined(separator:"  /  "))\nClick to enlarge and load bands and epochs")
-            .accessibilityLabel("\(card.product.title), \(card.product.bands), \(card.product.epochs.joined(separator:", "))")
+            .accessibilityLabel("\(card.product.title), \(card.product.filterLabel), \(card.product.epochs.joined(separator:", "))")
             .onHover { hover = $0 }
     }
 }
@@ -621,7 +629,7 @@ struct Home: View {
                     VStack(alignment:.leading,spacing:4) {
                         Text(t.coordinates).font(.system(size:12,design:.monospaced)).textSelection(.enabled)
                         Text(model.fieldSummary).foregroundStyle(muted).font(.system(size:12))
-                            .help("North up, east left. unWISE blinks share one center-weighted scale across both bands and epochs. Other surveys use a 10″ contrast radius where possible.")
+                            .help("North up, east left. Gaia DR3 marks locally aligned unWISE blinks. Archive WCS marks blinks without that correction. Other surveys use a 10″ contrast radius where possible.")
                     }.fixedSize()
                     Spacer()
                     if model.loading { ProgressView().controlSize(.small) }
@@ -634,7 +642,7 @@ struct Home: View {
                                 .buttonStyle(.plain).foregroundStyle(mint).popover(isPresented:$showIssues) {
                                     VStack(alignment:.leading,spacing:10) {
                                         Text("Archive coverage").font(.headline)
-                                        Text("Crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. unWISE blinks use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
+                                        Text("Crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. Gaia DR3 labels identify unWISE blinks aligned on nearby reference stars. Archive WCS means no Gaia correction was available. Small apparent motions may remain. Both displays use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
                                         if !model.issues.isEmpty { Divider() }
                                         ForEach(model.issues,id:\.self) { issue in Text(issue).font(.callout) }
                                     }.padding(18).frame(width:385)
