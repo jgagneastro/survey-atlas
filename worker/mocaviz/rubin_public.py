@@ -16,6 +16,19 @@ DEFAULT_ROOT = Path.home() / "Documents/Vetting/Finder Charts/Build/Rubin Public
 PRODUCT = re.compile(r"rubin-([yzirg]{1,3})-[0-9a-f]{16}")
 
 
+def _catalog_position(root, key, adopted):
+    """A lookup may use the catalog's older position instead of the adopted reference."""
+    try:
+        row = json.loads((root / "app_positions.json").read_bytes())[key]
+        if row["adopted"] == adopted:
+            a, d = map(float, row["catalog"])
+            if 0 <= a < 360 and -90 <= d <= 90:
+                return [a, d]
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return None
+
+
 def read_comparison(oid, root=None):
     """Return a checked comparison and its path. No assumptions about template dates."""
     key = str(oid)
@@ -70,13 +83,16 @@ def read_comparison(oid, root=None):
             source += " Check the association."
         return (dict(survey="rubin", title=title, product=product, bands=bands, field_arcsec=4,
                      epochs=epochs, ra=ra, dec=dec, marker=marker, anchor=anchor,
-                     expected=expected, source=source, comparison=True, candidate=warning), path)
+                     expected=expected, catalog=_catalog_position(base, key, anchor),
+                     source=source, comparison=True, candidate=warning), path)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, EOFError):
         return None
 
 
 def matches(chart, ra, dec, tolerance=1.5):
-    for center in (chart["anchor"], chart["expected"]):
+    for center in (chart["anchor"], chart["expected"], chart.get("catalog")):
+        if center is None:
+            continue
         delta = position_offset(ra, dec, *center)
         if delta and math.hypot(*delta) <= tolerance:
             return True

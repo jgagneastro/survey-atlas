@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "1.4"
+VERSION = "1.4.1"
 
 
 def run(*command, env=None):
@@ -61,7 +61,7 @@ def main():
         "CFBundleExecutable": "SurveyAtlas",
         "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Atlas.icns",
-        "CFBundleVersion": "6",
+        "CFBundleVersion": "7",
         "CFBundleShortVersionString": VERSION,
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",

@@ -44,6 +44,17 @@ class RubinTests(unittest.TestCase):
         self.assertEqual(item["epochs"],["Template (undated)", "2026-10-31"])
         self.assertTrue(item["candidate"])
 
+    def test_catalog_position_bound_to_id_and_reference(self):
+        path = self.root / "app_positions.json"
+        record = dict(adopted=self.meta["target_anchor_deg"], catalog=[359.997,0])
+        for key, position, valid in [("8",359.999,False),("7",359.998,False),("7",359.999,True)]:
+            record["adopted"] = [position,0]
+            path.write_text(json.dumps({key:record}))
+            chart, _ = read_comparison(7,self.root)
+            self.assertEqual(matches(chart,359.997,0),valid)
+            self.assertFalse(matches(chart,359.98,0))
+            self.assertAlmostEqual(chart["marker"][0],.41)
+
     def test_bad_product(self):
         self.assertIsNone(read_comparison('../7', self.root))
         self.meta['file'] = '../'+self.image.name
