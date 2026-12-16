@@ -4,6 +4,12 @@ Survey Atlas is a native macOS finder-chart viewer. Search by object name or MOC
 
 Each survey displays its filters and observation dates when the archive provides them. Independently dated images animate automatically. Click a finder to enlarge it and load the available bands and epochs. The search radius is adjustable from 5″ to 120″. Most surveys use pixels within 10″ of the target to set contrast when possible.
 
+## Rubin public alerts
+
+A 4″ card alternates between a public Rubin alert template and its science observation, at 850 ms per frame. The date or range is the science visit time in UTC. A template can combine many visits and has no assigned date here. This is a visual comparison only. The crosshair marks the expected position in the science image. A candidate label flags associations that need closer inspection.
+
+The viewer reads validated GIFs and metadata from `~/Documents/Vetting/Finder Charts/Build/Rubin Public/products` when the object ID and position match. It checks timing, field width and checksum and leaves the queue unchanged. No Rubin account is required. The images are public Prompt alerts from Fink. Full DP2 images require separate access.
+
 ## unWISE alignment and color
 
 **Gaia DR3** on a blink means the worker measured four local translations, one for each band and epoch. It propagates isolated Gaia DR3 stars from 2016.0 using proper motion, parallax and approximate exposure weights from the NEO11 frame tables. Each fit excludes the central 30″. A cached reference field must be on the same tile, match the release dates and lie within 0.35°. The worker rechecks the target exclusion on reuse. It requires at least ten references, estimated uncertainty below 70 mas per band in the change between epochs, shifts below 0.35 pixel per axis and a leave-one-out displacement check.

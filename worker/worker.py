@@ -26,6 +26,7 @@ sys.stdout=sys.stderr
 from astropy import log as astro_log
 astro_log.setLevel('ERROR')
 from core import Field, NoImage, get_json, put_json, adjusted
+from rubin import rubin_card
 from missions import euclid, spherex, ztf
 from resolver import resolve
 import surveys as s
@@ -62,6 +63,12 @@ def view(field, refresh):
             # A click can arrive before the gallery's other requests finish.
             put_json(state_file,dict(target=field.target,radius=field.radius,cards={**previous,**{k:{**v,'path':Path(v['path']).name} for k,v in cards.items()}},checks=checks))
         event('card',card=card)
+    # Revalidate against the local review queue on every lookup, including cache hits.
+    previous.pop("rubin", None)
+    try:
+        publish(rubin_card(field))
+    except (OSError, ValueError, NoImage):
+        pass
     for key,item in previous.items():
         blink=key=='unwise' and len(item['epochs'])==2
         if blink and item.get('scaling')!=unwise_stretch.SCALING:

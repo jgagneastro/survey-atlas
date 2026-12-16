@@ -61,7 +61,7 @@ struct SceneImage: Identifiable {
     var id: String { product.key }
     var animated: Bool { frames.count > 1 }
     var position: Int {
-        let order = ["ps1","nsc","des","ls-dr10","ls-dr11","hsc-dr3","dss","ztf","2mass","ukidss","uhs","vhs","unwise","spherex","sdss","euclid","decaps2","spitzer"]
+        let order = ["ps1","rubin","nsc","des","ls-dr10","ls-dr11","hsc-dr3","dss","ztf","2mass","ukidss","uhs","vhs","unwise","spherex","sdss","euclid","decaps2","spitzer"]
         return order.firstIndex(of:id) ?? order.count
     }
     init?(_ product: Product) {
@@ -107,6 +107,7 @@ final class Gallery: ObservableObject {
         if let other=unwiseFOV, abs(other-Double(width))>0.001 {
             summary += "   ·   unWISE \(other.formatted())″"
         }
+        if cards.contains(where: { $0.id == "rubin" }) { summary += "   ·   Rubin 4″" }
         return summary
     }
     func chooseRadius(_ value: Int) {
@@ -517,7 +518,7 @@ struct Detail: View {
                         Text(card.product.title).font(.title2.bold())
                         if let target=model.target { Text(target.title).foregroundStyle(muted).font(.title3).lineLimit(1) }
                     }
-                    let contrast = card.id == "unwise" && card.animated ? "Center-weighted + zscale" : "10″ contrast radius"
+                    let contrast = card.id == "rubin" ? "Template ↔ science · archive WCS" : (card.id == "unwise" && card.animated ? "Center-weighted + zscale" : "10″ contrast radius")
                     Text("\(bands)   ·   \(active.product.fov.formatted())″ field   ·   N ↑    E ←   ·   \(contrast)").foregroundStyle(muted)
                 }
                 Spacer()
@@ -642,7 +643,7 @@ struct Home: View {
                                 .buttonStyle(.plain).foregroundStyle(mint).popover(isPresented:$showIssues) {
                                     VStack(alignment:.leading,spacing:10) {
                                         Text("Archive coverage").font(.headline)
-                                        Text("Crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. Gaia DR3 labels identify unWISE blinks aligned on nearby reference stars. Archive WCS means no Gaia correction was available. Small apparent motions may remain. Both displays use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
+                                        Text("Rubin uses the expected position at the science visit on a 4″ field. Other crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. Gaia DR3 labels identify unWISE blinks aligned on nearby reference stars. Archive WCS means no Gaia correction was available. Small apparent motions may remain. Both displays use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
                                         if !model.issues.isEmpty { Divider() }
                                         ForEach(model.issues,id:\.self) { issue in Text(issue).font(.callout) }
                                     }.padding(18).frame(width:385)

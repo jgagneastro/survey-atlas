@@ -230,6 +230,9 @@ def missions(field,card,add):
 
 def load_details(field,card,emit):
     key=card['key'];source=card['source']
+    if key == "rubin":
+        # The inspector already exposes both frames. No archive mosaics match this grid.
+        return [card['note']]
     sent=set();issues=[]
     def add(b,dt,im,group,provenance,width=None,stretch=None):
         seed=sha256(im.tobytes()+b.encode()).hexdigest()[:18]
