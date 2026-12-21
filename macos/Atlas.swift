@@ -130,7 +130,20 @@ final class Gallery: ObservableObject {
     private var started = false
     private var decodeFailures: [String] = []
     var animations: Int { cards.filter(\.animated).count }
-    func start() {
+    func openTarget(_ url: URL) {
+        guard url.scheme == "x-moca-survey-atlas", url.host == "oid",
+              let oid = Int(url.lastPathComponent), oid > 0,
+              url.absoluteString == "x-moca-survey-atlas://oid/\(oid)" else { return }
+        if !started { start(target: String(oid)) }
+        else {
+            if radius == nil { radiusText = String(activeRadius) }
+            query = String(oid)
+            search()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first(where: { $0.title == "Survey Atlas" })?.makeKeyAndOrderFront(nil)
+    }
+    func start(target: String? = nil) {
         guard !started else { return }
         started = true
         let args = ProcessInfo.processInfo.arguments
@@ -138,7 +151,8 @@ final class Gallery: ObservableObject {
         if (5...120).contains(saved) { radiusText=String(saved) }
         if let idx=args.firstIndex(of:"--radius"), idx+1<args.count,
            let value=Int(args[idx+1]), (5...120).contains(value) { radiusText=String(value) }
-        if let idx = args.firstIndex(of:"--object"), idx + 1 < args.count {
+        if let target { query = target }
+        else if let idx = args.firstIndex(of:"--object"), idx + 1 < args.count {
             query = args[idx+1]
         } else {
             query = UserDefaults.standard.string(forKey:"lastObject") ?? ""
@@ -670,7 +684,13 @@ struct Home: View {
                     Detail(model:model,card:card).id(card.product.path).preferredColorScheme(.dark)
                 }
             }
-            .onAppear { model.start();focused=model.query.isEmpty }
+            .onOpenURL { url in model.openTarget(url); focused = false }
+            .task {
+                // Allow the launch URL to arrive before restoring the previous search.
+                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+                model.start()
+                focused = model.query.isEmpty
+            }
             .onDisappear { model.stop() }
             .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in model.stop() }
     }

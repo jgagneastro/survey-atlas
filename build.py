@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 
 
 def run(*command, env=None):
@@ -61,7 +61,9 @@ def main():
         "CFBundleExecutable": "SurveyAtlas",
         "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "Atlas.icns",
-        "CFBundleVersion": "7",
+        "CFBundleVersion": "8",
+        "CFBundleURLTypes": [{"CFBundleTypeRole": "Viewer", "CFBundleURLName": "ca.mocadb.SurveyAtlas.oid",
+                              "CFBundleURLSchemes": ["x-moca-survey-atlas"]}],
         "CFBundleShortVersionString": VERSION,
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
