@@ -23,6 +23,10 @@ The two-epoch W1/W2 blink and its individual band views use a common scale after
 
 Survey Atlas reuses compatible Vetting GIFs after checking their alignment, renderer and checksum. When you reopen an older field it regenerates the blink from cached or downloaded FITS cutouts as needed. Static archive mosaics retain the usual survey display settings.
 
+## Archive visits
+
+The gallery checks individual public exposures and single-filter mosaics. Open a finder to compare bands, play additional dates or step through visits. The archive menu beside Refresh searches more WFCAM, VISTA and Javalambre collections. See [survey coverage and blink selection](SURVEYS.md) for the search limits and tested archives.
+
 ## Build on Apple silicon
 
 Use macOS 14 or later, Python 3.12, and the Xcode command-line tools.

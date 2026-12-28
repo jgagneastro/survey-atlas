@@ -33,6 +33,14 @@ struct Product: Decodable {
 
     struct Alignment: Decodable { let reference_count: Int }
     let registration: Alignment?
+    struct Input: Decodable { let credit, uid, kind: String }
+    let inputs: [Input]?
+
+    func provenance(_ index:Int) -> String {
+        guard let inputs, inputs.indices.contains(index) else { return source }
+        let item = inputs[index]
+        return "\(item.credit) · \(item.kind) · \(item.uid)"
+    }
 
     var filterLabel: String {
         guard key == "unwise", epochs.count == 2 else { return bands }
@@ -61,7 +69,7 @@ struct SceneImage: Identifiable {
     var id: String { product.key }
     var animated: Bool { frames.count > 1 }
     var position: Int {
-        let order = ["ps1","rubin","nsc","des","ls-dr10","ls-dr11","hsc-dr3","dss","ztf","2mass","ukidss","uhs","vhs","unwise","spherex","sdss","euclid","decaps2","spitzer"]
+        let order = ["ps1","rubin","nsc","des","ls-dr10","ls-dr11","hsc-dr3","dss","ztf","skymapper","denis","2mass","2mass6x","ukidss","ukidss-las","ukidss-gcs","ukidss-gps","ukidss-dxs","ukidss-uds","uhs","cpapir","wircam","vhs","viking","vvv","vmc","unwise","spherex","sdss","euclid","decaps2","spitzer"]
         return order.firstIndex(of:id) ?? order.count
     }
     init?(_ product: Product) {
@@ -169,13 +177,15 @@ final class Gallery: ObservableObject {
         if playing { pausedAt = Date() }
         playing.toggle()
     }
-    func search(refresh: Bool = false) {
+    func search(refresh: Bool = false, extended: Bool = false) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let radius else { return }
         activeRadius=radius
         radiusText=String(radius)
         UserDefaults.standard.set(radius,forKey:"radiusArcsec")
-        run(text,(refresh ? ["--refresh"] : []) + ["--radius",String(radius),"--",text])
+        var options = refresh ? ["--refresh"] : []
+        if extended { options.append("--extended") }
+        run(text,options + ["--radius",String(radius),"--",text])
     }
     func inspect(_ card: SceneImage) {
         let field = URL(fileURLWithPath:card.product.path).deletingLastPathComponent().deletingLastPathComponent()
@@ -244,6 +254,12 @@ final class Gallery: ObservableObject {
             guard let view = SceneImage(product) else {
                 decodeFailures.append("\(product.title) · Image could not be decoded")
                 return
+            }
+            // The old UKIDSS mosaic has no programme identity. Retain it as
+            // a fallback until a specific programme actually returns pixels.
+            if view.id == "ukidss" && !view.animated && cards.contains(where: { $0.id.hasPrefix("ukidss-") }) { return }
+            if view.id.hasPrefix("ukidss-") && selected != "ukidss" {
+                cards.removeAll { $0.id == "ukidss" && !$0.animated }
             }
             cards.removeAll { $0.id == view.id }
             cards.append(view)
@@ -425,13 +441,18 @@ struct Detail: View {
     }
     private var left: CGFloat { min(size.width*0.55,size.height-216) }
     private var bands: String { images.correctedBands ?? card.product.bands }
-    private var playing: Bool { chosen == nil && pinned == nil && model.playing }
+    private var playing: Bool { active.animated && pinned == nil && model.playing }
     private func resume() {
         pinned=nil
         chosen=nil
         if card.animated { model.playing=true }
     }
     private func pin(_ index:Int) { chosen=nil; pinned=index }
+    private func select(_ item:SceneImage) {
+        chosen=item
+        pinned=nil
+        if item.animated { model.playing=true }
+    }
     private func rank(_ item:SceneImage) -> Int {
         let b=item.product.bands
         if b.hasPrefix("D"), let n=Int(b.dropFirst().prefix(1)) { return 6-n }
@@ -468,7 +489,7 @@ struct Detail: View {
         if images.loading && images.cards.isEmpty {
             Text("Checking exposures and cutouts…").foregroundStyle(muted).font(.callout)
         }
-        ForEach(["Epoch 1","Epoch 2","Band images","Deep stacks","Visits","Other visits"],id:\.self) { group in
+        ForEach(["Blinks","Epoch 1","Epoch 2","Band images","Deep stacks","Visits","Other visits"],id:\.self) { group in
             let items = sorted(group)
             if !items.isEmpty {
                 if group != "Band images" {
@@ -477,8 +498,9 @@ struct Detail: View {
                 let columns = !card.animated && !images.loading && items.count<=4 ? 2 : 3
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:columns),spacing:10) {
                     ForEach(items) { item in
-                        DetailTile(scene:item,frame:0,label:item.product.bands,date:item.product.caption(0),
-                                   active:item.id==chosen?.id,markers:model.markers) { chosen=item }
+                        DetailTile(scene:item,frame:0,label:item.animated ? "▶  " + item.product.bands : item.product.bands,
+                                   date:item.animated ? "\(item.frames.count) epochs" : item.product.caption(0),
+                                   active:item.id==chosen?.id,markers:model.markers) { select(item) }
                     }
                 }
             }
@@ -493,31 +515,39 @@ struct Detail: View {
     }
     private var preview: some View {
         VStack(alignment:.leading,spacing:11) {
-            Flash(card:card,model:model) { frame in
-                let i = chosen == nil ? (pinned ?? frame) : 0
+            Flash(card:active,model:model) { frame in
+                let i = min(pinned ?? frame,active.frames.count-1)
                 Pixels(card:active,index:i,markers:model.markers)
                     .frame(width:left,height:left).clipShape(RoundedRectangle(cornerRadius:9))
                 HStack(spacing:10) {
                     if chosen != nil {
                         Button(action:resume) { Label("Finder",systemImage:"arrow.uturn.backward") }
-                    } else if card.animated {
-                        Button {
-                            if playing { pin(frame) } else { resume() }
-                        } label: {
-                            Label(playing ? "Pause" : "Play",systemImage:playing ? "pause.fill" : "play.fill").frame(minWidth:54)
-                        }
                     }
-                    Text(chosen == nil ? (card.animated ? "Epoch \(i+1)" : "Finder") : active.product.bands)
-                        .fontWeight(.semibold).foregroundStyle(mint).lineLimit(1)
+                    if active.animated {
+                        Button {
+                            if playing { pinned=i } else { pinned=nil; model.playing=true }
+                        } label: {
+                            Image(systemName:playing ? "pause.fill" : "play.fill")
+                        }.help(playing ? "Pause" : "Play")
+                        Button { pinned=(i+active.frames.count-1)%active.frames.count } label: {
+                            Image(systemName:"chevron.left")
+                        }.help("Previous epoch")
+                        Text("\(i+1) / \(active.frames.count)").monospacedDigit().foregroundStyle(mint)
+                        Button { pinned=(i+1)%active.frames.count } label: {
+                            Image(systemName:"chevron.right")
+                        }.help("Next epoch")
+                    }
                     Text(active.product.caption(i)).font(.callout.monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.75)
                     Spacer(minLength:1)
                     Button { model.markers.toggle() } label: { Image(systemName:"scope") }
                         .help("Toggle the target marker")
                 }
+                Text(active.product.provenance(i)).textSelection(.enabled).lineLimit(1)
+                    .truncationMode(.middle).help(active.product.provenance(i))
+                    .font(.callout).foregroundStyle(muted)
             }
             VStack(alignment:.leading,spacing:4) {
-                Text(active.product.source).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                 if chosen == nil && !card.product.note.isEmpty { Text(card.product.note).lineLimit(1) }
                 if let target=model.target { Text("Reference position   \(target.coordinates)").lineLimit(1).minimumScaleFactor(0.8) }
             }.font(.callout).foregroundStyle(muted)
@@ -533,7 +563,7 @@ struct Detail: View {
                         if let target=model.target { Text(target.title).foregroundStyle(muted).font(.title3).lineLimit(1) }
                     }
                     let contrast = card.id == "rubin" ? "Template ↔ science · archive WCS" : (card.id == "unwise" && card.animated ? "Center-weighted + zscale" : "10″ contrast radius")
-                    Text("\(bands)   ·   \(active.product.fov.formatted())″ field   ·   N ↑    E ←   ·   \(contrast)").foregroundStyle(muted)
+                    Text("\(chosen?.product.bands ?? bands)   ·   \(active.product.fov.formatted())″ field   ·   N ↑    E ←   ·   \(contrast)").foregroundStyle(muted)
                 }
                 Spacer()
                 Button("Done") { model.selected=nil }.keyboardShortcut(.cancelAction)
@@ -591,6 +621,30 @@ struct RadiusControl: View {
     }
 }
 
+private struct ArchiveLink {
+    let name: String
+    let url: URL
+    init(_ name: String, _ address: String) { self.name=name; self.url=URL(string:address)! }
+}
+
+private let archiveLinks = [
+    ArchiveLink("CADC", "https://www.cadc-ccda.hia-iha.nrc-cnrc.gc.ca/en/search/"),
+    ArchiveLink("ESO Science Portal", "https://archive.eso.org/scienceportal/home"),
+    ArchiveLink("MAST", "https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html"),
+    ArchiveLink("HSCLA 2020", "https://hscla.mtk.nao.ac.jp/doc/available-data-hscla2020/"),
+    ArchiveLink("IGAPS", "https://www.star.ucl.ac.uk/IGAPS/images/"),
+    ArchiveLink("S-PLUS", "https://splus.cloud/"),
+    ArchiveLink("J-PAS", "https://archive.cefca.es/catalogues/jpas-edr/"),
+    ArchiveLink("ZFOURGE", "https://zfourge.tamu.edu/data/"),
+    ArchiveLink("NOAO Deep Wide-Field Survey", "https://tuc-www.tuc.noirlab.edu/survey-archives/ndwfs/ndwfs/index.html"),
+    ArchiveLink("JADES", "https://archive.stsci.edu/hlsp/jades"),
+    ArchiveLink("WHT / LIRIS", "https://www.ing.iac.es/Astronomy/telescopes/wht/archive.html"),
+    ArchiveLink("GTC / EMIR and OSIRIS", "https://gtc.sdc.cab.inta-csic.es/gtc/"),
+    ArchiveLink("LBT / LUCI and LBC", "https://sso.ia2.inaf.it/home/"),
+    ArchiveLink("Calar Alto / OMEGA2000", "https://webserv.caha.es/joomlaCMS/es/servicios/archivo-publico"),
+    ArchiveLink("Subaru / SMOKA", "https://smoka.nao.ac.jp/")
+]
+
 struct Home: View {
     @StateObject var model = Gallery()
     @FocusState var focused: Bool
@@ -622,6 +676,17 @@ struct Home: View {
                     .disabled(model.radius == nil || model.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 Button { model.search(refresh:true) } label: { Image(systemName:"arrow.clockwise") }
                     .help("Check the archives again").disabled(model.radius == nil || model.query.isEmpty || model.loading)
+                Menu {
+                    Button("Search extra WFCAM, VISTA and J-PAS / J-PLUS visits") { model.search(extended:true) }
+                        .disabled(model.radius == nil || model.query.isEmpty || model.loading)
+                    Divider()
+                    Section("Archive access") {
+                        ForEach(archiveLinks, id: \.name) { entry in
+                            Link(entry.name,destination:entry.url)
+                        }
+                    }
+                } label: { Image(systemName:"archivebox") }
+                .menuStyle(.borderlessButton).fixedSize().help("Additional visits and public archive portals")
                 Spacer()
                 Button { model.togglePlay() } label: {
                     Label(model.playing ? "Pause" : "Play",systemImage:model.playing ? "pause.fill" : "play.fill")
@@ -657,9 +722,15 @@ struct Home: View {
                                 .buttonStyle(.plain).foregroundStyle(mint).popover(isPresented:$showIssues) {
                                     VStack(alignment:.leading,spacing:10) {
                                         Text("Archive coverage").font(.headline)
-                                        Text("Rubin uses the expected position at the science visit on a 4″ field. Other crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Survey spans describe the mosaic as a whole. Gaia DR3 labels identify unWISE blinks aligned on nearby reference stars. Archive WCS means no Gaia correction was available. Small apparent motions may remain. Both displays use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
+                                        Text("Rubin uses the expected position at the science visit on a 4″ field. Other crosshairs show the catalog position at its reference epoch. Each blink uses a fixed sky grid. Open a finder to see additional same-filter blinks and step through visits. Survey spans describe the mosaic as a whole. Gaia DR3 labels identify unWISE blinks aligned on nearby reference stars. Archive WCS means no Gaia correction was available. Small apparent motions may remain. Both displays use center weighting and bounded zscale across W1, W2 and both epochs. Other surveys use a 10″ contrast radius with a wider fallback for sparse or blank centers.").foregroundStyle(muted)
                                         if !model.issues.isEmpty { Divider() }
-                                        ForEach(model.issues,id:\.self) { issue in Text(issue).font(.callout) }
+                                        if !model.issues.isEmpty {
+                                            ScrollView {
+                                                VStack(alignment:.leading,spacing:7) {
+                                                    ForEach(model.issues,id:\.self) { issue in Text(issue).font(.callout) }
+                                                }.frame(maxWidth:.infinity,alignment:.leading)
+                                            }.frame(maxHeight:230)
+                                        }
                                     }.padding(18).frame(width:385)
                                 }
                         }

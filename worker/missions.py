@@ -41,7 +41,7 @@ def ztf(field):
             write(path,raw)
         else:plane,h=reproject(path.read_bytes(),field.sky)
         return plane*10**(-.4*(float(h['MAGZP'])-25))
-    for bands in [('zi','zr','zg'),('zr','zg'),('zi','zr')]:
+    for bands in [('zi','zr','zg'),('zr','zg'),('zi','zr'),('zi','zg'),('zi',),('zr',),('zg',)]:
         if not all(b in byband for b in bands):continue
         visits=[]
         for r in byband[bands[0]]:
@@ -95,10 +95,10 @@ def euclid(field):
         try:plane,_=reproject(dest.read_bytes(),field.sky)
         except NoImage:continue
         used.append(b);planes.append(plane)
-        if not np.ma.is_masked(row['t_min']):dates.extend([iso(row['t_min']),iso(row['t_max'])])
-        if len(planes)==3:break
+        if len(planes)<=3 and not np.ma.is_masked(row['t_min']):dates.extend([iso(row['t_min']),iso(row['t_max'])])
+        # Retain VIS in the inspector even when all three NIR bands exist.
     if not planes:raise RuntimeError('Euclid cutouts unavailable')
-    return render(field,'euclid','Euclid DR1',composites([planes]),' / '.join(used),[interval(dates)],'IRSA · DR1 mosaic')
+    return render(field,'euclid','Euclid DR1',composites([planes[:3]]),' / '.join(used[:3]),[interval(dates)],'IRSA · DR1 mosaic')
 
 def spx_plane(raw,field):
     with fits.open(BytesIO(raw)) as f:
@@ -153,7 +153,15 @@ def spherex(field):
         return None
     with ThreadPoolExecutor(3) as pool: pairs=list(pool.map(pick,[3,2,1]))
     pairs=[p for p in pairs if p]
-    if len(pairs)<2:raise NoImage('Insufficient wavelength-matched LVF visits')
+    if not pairs:raise NoImage('Insufficient wavelength-matched LVF visits')
+    # Use the largest compatible subset. A mismatched third channel must
+    # not hide a valid monochrome or two-band comparison.
+    for n in range(len(pairs),0,-1):
+        chosen=next((p for p in combinations(pairs,n) if max(v[0][0] for v in p)<min(v[1][0] for v in p)
+                     and all(np.ptp([v[i][0] for v in p])<=45 for i in (0,1))),None)
+        if chosen:
+            pairs=chosen
+            break
     visits=list(zip(*pairs))
     windows=[(min(v[0] for v in g),max(v[0] for v in g)) for g in visits]
     if windows[0][1]>=windows[1][0] or any(b-a>45 for a,b in windows):raise NoImage('LVF visits do not form disjoint windows')

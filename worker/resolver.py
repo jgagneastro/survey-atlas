@@ -61,7 +61,18 @@ def resolve(name):
         if row:
             cur.execute('SELECT measurement_epoch_yr AS epoch FROM data_equatorial_coordinates WHERE moca_oid=%s AND ignored=0 AND ABS(ra-%s)<1e-7 AND ABS(`dec`-%s)<1e-7 ORDER BY adopt_as_reference DESC, measurement_epoch_yr IS NULL,id LIMIT 1',
                         (row['oid'],row['ra'],row['dec']))
-            return {**row, 'origin':'MOCAdb','epoch':(cur.fetchone() or {}).get('epoch')}
+            epoch=(cur.fetchone() or {}).get('epoch')
+            motion={}
+            if epoch is not None:
+                try:
+                    cur.execute('SELECT pmra_masyr AS pmra,pmdec_masyr AS pmdec FROM data_proper_motions '
+                                'WHERE moca_oid=%s AND adopted=1'+(' AND ignored=0' if active else '')+' LIMIT 1',(row['oid'],))
+                    motion=cur.fetchone() or {}
+                except pymysql.MySQLError as exc:
+                    # An older read-only view may omit the motion table.
+                    if exc.args[0] not in (1142,1146):raise
+            return {**row, 'origin':'MOCAdb','epoch':epoch,
+                    **{k:float(v) for k,v in motion.items() if v is not None}}
     if oid or re.match(r'^(SUBLIME|MOSHPIT|SMDET|STRUM)\b|^SUBLIME\d',name,re.I):
         raise ValueError('No active MOCAdb object with that identifier.')
     return simbad(name)

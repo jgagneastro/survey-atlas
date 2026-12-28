@@ -42,20 +42,24 @@ def get_json(path):
     except (OSError, ValueError):
         return None
 
-def fetch(url, params=None, *, timeout=28, limit=12_000_000):
-    for attempt in range(2):
+def fetch(url, params=None, *, timeout=28, limit=12_000_000, attempts=2):
+    for attempt in range(attempts):
         try:
             return _fetch(url,params,timeout,limit)
         except (Timeout,ConnectionError,HTTPError) as e:
-            if attempt or (isinstance(e,HTTPError) and e.response.status_code not in (429,502,503,504)): raise
+            if attempt+1>=attempts or (isinstance(e,HTTPError) and e.response.status_code not in (429,502,503,504)): raise
             time.sleep(1.5)
 
 def _fetch(url,params,timeout,limit):
     with requests.get(url, params=params, timeout=(8,timeout), stream=True,
                       headers={'User-Agent':'SurveyAtlas/1.0 (astronomical finder cutouts)'}) as r:
         r.raise_for_status()
+        if int(r.headers.get('Content-Length') or 0)>limit:
+            raise ValueError('Cutout exceeds the size limit')
+        began=time.monotonic()
         data = bytearray()
         for part in r.iter_content(65536):
+            if time.monotonic()-began>timeout*3:raise Timeout('Archive transfer timed out')
             data.extend(part)
             if len(data) > limit:
                 raise ValueError('Cutout exceeds the size limit')
@@ -161,24 +165,34 @@ def media(field, key, title, bands, epochs, source, data, *, width=None, center=
     return adjusted(field,card,data)
 
 def render(field,key,title,frames,bands,epochs,source,**extra):
-    if len(frames)==2:
+    if len(frames)>1:
         data=blinks.encode(frames)
-    else:
+    elif frames:
         f=BytesIO()
         frames[0].save(f,'PNG')
         data=f.getvalue()
+    else:raise NoImage('No frames to display')
     return media(field,key,title,bands,epochs,source,data,**extra)
+
+def celestial_units(header):
+    # Some calibrated archives write the non-standard unit 'degree'.
+    for unit in ('CUNIT1','CUNIT2'):
+        if str(header.get(unit,'')).lower() in ('degree','degrees'):
+            header[unit]='deg'
+    return header
 
 def reproject(raw, sky):
     with fits.open(BytesIO(raw), memmap=False) as hdus:
         h=next(h for h in hdus if h.data is not None and h.data.ndim==2 and
                (h.header.get('CTYPE1') or h.header.get('PLTRAH') is not None))
-        w=WCS(h.header, fobj=hdus, naxis=2).celestial
+        w=WCS(celestial_units(h.header), fobj=hdus, naxis=2).celestial
         x,y=w.world_to_pixel(sky)
         im=map_coordinates(np.asarray(h.data,dtype='float32'),[y,x],order=1,mode='constant',cval=np.nan)
         if np.isfinite(im).mean()<.78 or not np.isfinite(im[98:102,98:102]).all():
             raise NoImage('Incomplete celestial footprint')
-        if np.nanpercentile(im,99.5)<=np.nanpercentile(im,10): raise NoImage('Blank science cutout')
+        center=im[95:106,95:106]
+        if (np.isfinite(center).mean()<.94 or np.nanmax(center)<=np.nanmin(center) or
+                np.nanpercentile(im,99.5)<=np.nanpercentile(im,10)):raise NoImage('Blank science cutout')
         return im, h.header.copy()
 
 def composites(visits,width=None):

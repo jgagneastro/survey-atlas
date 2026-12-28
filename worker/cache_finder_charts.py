@@ -50,6 +50,7 @@ class NoCoverage(ValueError):
 class Download:
     def __init__(self,interval):
         self.interval=interval
+        self.deadline=time.monotonic()+75
         self.last={}
         self.count=0
         self.nbytes=0
@@ -59,7 +60,11 @@ class Download:
         host=urlsplit(url).hostname
         for attempt in range(2):
             now=time.monotonic()
-            time.sleep(max(0,self.last.get(host,0)-now))
+            delay=max(0,self.last.get(host,0)-now)
+            remaining=self.deadline-now-delay
+            if remaining<1:raise TimeoutError('Optical archive timed out')
+            timeout=min(timeout,remaining)
+            time.sleep(delay)
             self.last[host]=time.monotonic()+self.interval
             req=Request(url,headers={"User-Agent":"SUBLIME-Vetting-finder-cache/1.0"})
             try:

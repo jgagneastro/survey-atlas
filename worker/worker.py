@@ -31,6 +31,9 @@ from missions import euclid, spherex, ztf
 from resolver import resolve
 import surveys as s
 import filters
+import archives
+import layers
+import observations as obs
 from details import load_details
 
 def event(kind,**data):
@@ -42,14 +45,31 @@ def friendly(error):
     if isinstance(error,TimeoutError) or 'timed out' in str(error).lower():return 'Archive timed out'
     return str(error).split(' for url:')[0].split(' (Caused by')[0][:160]
 
-def view(field, refresh):
+def preference(card):
+    """Choose deterministically as independent providers finish in any order."""
+    animated = len(card['epochs']) > 1
+    kind = card.get('product_kind')
+    if animated:
+        # Keep registered local and matched multiband products when available.
+        return (2, kind != 'visits', card.get('baseline', 0))
+    if card['bands']=='Filters undocumented':return (1, 0, 0)
+    return (1, 3 if ' / ' in card['bands'] else 2 if kind == 'visits' else 1, 0)
+
+
+def view(field, refresh, extended=False):
     state_file=field.folder/'gallery.json'
     state=get_json(state_file) or {}
     if state.get('radius',25)!=field.radius:state={}
-    previous=state.get('cards',{})
+    previous={}
+    for item in state.get('cards',{}).values():
+        key=layers.COLOURS.get(item['source'], item['key'])
+        migrated=dict(item,key=key)
+        if key not in previous or preference(migrated)>preference(previous[key]):
+            previous[key]=migrated
     retry_registration=False
     cards={}
-    checks=state.get('checks',{})
+    checks={k:v for k,v in state.get('checks',{}).items()
+            if k not in ('ps1-visits','nsc-visits','des-visits','ztf-visits','spherex-visits','euclid')}
     now=time.time()
     def save():
         put_json(state_file,dict(target=field.target,radius=field.radius,cards={k:{**v,'path':Path(v['path']).name} for k,v in cards.items()},checks=checks))
@@ -57,7 +77,9 @@ def view(field, refresh):
         if not card:return
         card=filters.annotate(field,card)
         key=card['key'];old=cards.get(key)
-        if old and (old==card or len(old['epochs'])>len(card['epochs'])):return
+        if key in layers.GROUPS and card['source'] in layers.COLOURS:
+            card=dict(card,title=layers.GROUPS[key][0])
+        if old and (old==card or preference(old)>preference(card)):return
         cards[key]=card
         if key not in previous or previous[key]['path']!=Path(card['path']).name:
             # A click can arrive before the gallery's other requests finish.
@@ -125,6 +147,16 @@ def view(field, refresh):
                 raise first
     def mosaic(key):
         return s.hips(field,key,*s.MOSAICS[key])
+    # Start footprint discovery before slower RGB and time-series jobs.
+    regfile=field.folder/'footprints-v2.json'
+    def discover():
+        if not refresh and regfile.is_file() and now-regfile.stat().st_mtime<86400*7:
+            doc=get_json(regfile)
+            if doc is not None:return doc
+        doc=s.registry(field)
+        put_json(regfile,doc)
+        return doc
+    jobs['registry']=('Survey footprints',discover)
     for key,(title,_,_) in s.VIEWER.items():
         queue(key,title,partial(s.viewer,field,key),(key,))
     for k in ('2mass','dss','sdss','spitzer'):
@@ -135,9 +167,9 @@ def view(field, refresh):
         queue('optical','Registered optical stills',partial(s.static_optical,field))
     for k in ('ps1','nsc'):
         if refresh or k not in cards or len(cards[k]['epochs'])<2:
-            queue(k+'-visits',s.NAMES[k]+' visits',partial(s.candidates,field,k))
+            queue(k+'-visits-v2',s.NAMES[k]+' visits',partial(s.candidates,field,k))
     if 'nsc' in cards and len(cards['nsc']['epochs'])==2 and (refresh or 'des' not in cards or len(cards['des']['epochs'])<2):
-        queue('des-visits','DES visits',partial(s.candidates,field,'nsc',des=True))
+        queue('des-visits-v2','DES visits',partial(s.candidates,field,'nsc',des=True))
     for k in ('uhs','ukidss'):
         if refresh or k not in cards or len(cards[k]['epochs'])<2:
             queue(k,s.NAMES[k],partial(attempt,partial(s.local_ir,field,k),partial(mosaic,k)))
@@ -147,17 +179,17 @@ def view(field, refresh):
     for key,fn in [('spherex',spherex),('ztf',ztf)]:
         # Retrieve a survey mosaic independently of the epoch archive.
         if key not in cards:queue(key+'-mosaic',s.NAMES[key]+' mosaic',partial(mosaic,key))
-        if refresh or key not in cards or len(cards[key]['epochs'])<2:queue(key+'-visits',s.NAMES[key]+' visits',partial(fn,field))
-    queue('euclid','Euclid DR1',partial(euclid,field))
-    # Cache registry separately from its products, retaining all discovery rows.
-    regfile=field.folder/'survey-footprints.json'
-    def discover():
-        if not refresh and regfile.is_file() and now-regfile.stat().st_mtime<86400*7:
-            return get_json(regfile) or []
-        rows=s.registry(field);put_json(regfile,rows);return rows
-    jobs['registry']=('Survey footprints',discover)
-    with ThreadPoolExecutor(6) as pool:
+        if refresh or key not in cards or len(cards[key]['epochs'])<2:queue(key+'-visits-v2',s.NAMES[key]+' visits',partial(fn,field))
+    queue('euclid-v2','Euclid DR1',partial(euclid,field))
+    with (ThreadPoolExecutor(6) as pool, ThreadPoolExecutor(4) as indexes,
+          ThreadPoolExecutor(3) as images):
         pending={pool.submit(fn): (k,title) for k,(title,fn) in jobs.items()}
+        for name,label,search in archives.searches(field, extended):
+            op='index-'+name
+            last=checks.get(op,{})
+            if not refresh and last.get('status')=='failed' and now-last.get('at',0)<600:
+                continue
+            pending[indexes.submit(obs.index,field,name,search,refresh)]=(op,label)
         while pending:
             event('progress',pending=len(pending))
             ready,_=wait(pending,return_when=FIRST_COMPLETED)
@@ -167,21 +199,40 @@ def view(field, refresh):
                     result=future.result()
                     if k=='registry':
                         jobs.clear()
-                        for key,name,ident,epoch in result:
-                            queue(key,name,partial(s.hips,field,key,ident,filters.label(ident),epoch,name),(key,))
+                        for key,name,ident,epoch in result['colours']:
+                            queue('color-'+key,name,partial(s.hips,field,key,ident,filters.label(ident),epoch,name),(key,))
+                        for key,options in result['bands'].items():
+                            title_=layers.GROUPS[key][0]
+                            queue('bands-'+key,title_,partial(layers.preview,field,key,options),(key,))
                         pending.update({pool.submit(fn):(key,label) for key,(label,fn) in jobs.items()})
+                        items=[]
+                    elif k.startswith('index-'):
+                        # Index files hold public observation identities. A later
+                        # service may add the missing second visit for this band.
+                        jobs.clear()
+                        for key in result:
+                            rows=obs.read_rows(field,key)
+                            if not rows:continue
+                            if key in cards and not obs.pairs(rows):
+                                continue
+                            label=rows[0].title+' visits'
+                            queue('native-'+k[6:]+'-'+key,label,partial(obs.comparison,field,rows),(key,))
+                        pending.update({images.submit(fn):(key,label) for key,(label,fn) in jobs.items()})
                         items=[]
                     else:items=result if isinstance(result,list) else [result]
                     for item in items:publish(item)
-                    if k=='nsc-visits' and items and 'des-visits' not in [v[0] for v in pending.values()] and ('des' not in cards or len(cards['des']['epochs'])<2):
-                        pending[pool.submit(s.candidates,field,'nsc',des=True)]=('des-visits','DES visits')
+                    if k=='nsc-visits-v2' and items and 'des-visits-v2' not in [v[0] for v in pending.values()] and ('des' not in cards or len(cards['des']['epochs'])<2):
+                        pending[pool.submit(s.candidates,field,'nsc',des=True)]=('des-visits-v2','DES visits')
                     checks[k]=dict(status='ok',at=time.time(),keys=[i['key'] for i in items],title=title)
+                    issue=next((i['visit_issue'] for i in items if i.get('visit_issue')),None)
+                    if issue:checks[k].update(status='partial',reason=issue)
                 except Exception as error:
                     checks[k]=dict(status='empty' if isinstance(error,NoImage) else 'failed',at=time.time(),title=title,reason=friendly(error))
                     print(k,type(error).__name__,friendly(error),file=sys.stderr,flush=True)
                 save()
     save()
-    issues=[c['title']+' · '+c['reason'] for c in checks.values() if c.get('reason')]
+    issues=sorted({c['title']+' · '+('Service failure · ' if c['status']=='failed' else '')+c['reason']
+                   for c in checks.values() if c.get('reason')})
     event('done',issues=issues)
 
 def seed_inputs(base,field):
@@ -205,6 +256,7 @@ def seed_inputs(base,field):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('query')
+    parser.add_argument('--extended',action='store_true')
     parser.add_argument('--refresh',action='store_true')
     parser.add_argument('--resolve-only',action='store_true')
     parser.add_argument('--cache',type=Path,default=Path.home()/'Library/Caches/ca.mocadb.SurveyAtlas')
@@ -235,7 +287,7 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX)
         field=Field(target,folder,args.radius)
         if not (folder/"gallery.json").is_file():seed_inputs(base,field)
-        view(field,args.refresh)
+        view(field,args.refresh,args.extended)
 
 if __name__=='__main__':
     warnings.filterwarnings('ignore')

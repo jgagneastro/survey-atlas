@@ -77,7 +77,7 @@ def optical_frames(target, survey, rgb, visits, references):
         provenance.append(metadata["nsc"])
     return frames, provenance
 
-def infrared_frames(band, visits, detection_offsets):
+def infrared_frames(band, visits, detection_offsets, *, require_source=True):
     reference, moving = (v[band][0] for v in visits)
     stars = optical.stars(reference, threshold=5)
     moving_stars = optical.stars(moving, threshold=5)
@@ -95,7 +95,9 @@ def infrared_frames(band, visits, detection_offsets):
     # counterpart in both independently dated frames.
     for image, location in zip((reference, moving), detection_offsets):
         points = optical.stars(image, threshold=5)
-        if not np.any(np.linalg.norm(points - location, axis=1) <= 3.1 / optical.SCALE):
+        if np.max(np.abs(location))>=optical.CENTER-2:
+            raise optical.NoCoverage("position outside finder")
+        if require_source and not np.any(np.linalg.norm(points - location, axis=1) <= 3.1 / optical.SCALE):
             raise optical.NoCoverage("no significant nearby infrared counterpart in one epoch")
     planes = [np.where(common, i, np.nan) for i in (reference, moving)]
     planes = optical.common_seeing(planes, stars)
@@ -103,17 +105,17 @@ def infrared_frames(band, visits, detection_offsets):
 
 def encode(frames):
     width, height = frames[0].size
-    sheet = Image.new("RGB", (width, height * 2))
+    sheet = Image.new("RGB", (width, height * len(frames)))
     for index, frame in enumerate(frames):
         sheet.paste(frame, (0, index * height))
     palette = sheet.quantize(colors=256)
-    first, second = (frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames)
+    first, *others = (frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames)
     output = BytesIO()
-    first.save(output, "GIF", save_all=True, append_images=[second], duration=850, loop=0, disposal=2)
+    first.save(output, "GIF", save_all=True, append_images=others, duration=850, loop=0, disposal=2)
     raw = output.getvalue()
     with Image.open(BytesIO(raw)) as check:
-        if check.n_frames != 2:
-            raise optical.NoCoverage("only one distinct rendered frame")
+        if check.n_frames != len(frames):
+            raise optical.NoCoverage("indistinguishable rendered epochs")
     return raw
 
 def build(target, survey, rgb, raw_visits, references, root, *, min_gap, motion=(0, 0, None)):
@@ -134,7 +136,7 @@ def build(target, survey, rgb, raw_visits, references, root, *, min_gap, motion=
         velocity = -np.array([vx, vy]) / (1000 * optical.SCALE)
         locations = [velocity * (Time(np.mean(group), format="mjd").jyear - reference_epoch)
                      if reference_epoch is not None else np.zeros(2) for group in epochs]
-        frames, registration = infrared_frames(rgb, counts, locations)
+        frames, registration = infrared_frames(rgb, counts, locations, require_source=survey not in ('ps1','nsc'))
     raw = encode(frames)
     product = f"{survey}-epochs-{hashlib.sha256(raw).hexdigest()[:16]}"
     folder = target_folder(key, root)

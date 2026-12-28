@@ -135,13 +135,14 @@ class CacheTests(unittest.TestCase):
 
     def test_gallery_migrates_once_then_replays(self):
         keys = list(surveys.VIEWER) + [
-            '2mass','dss','sdss','spitzer','optical','ps1-visits','nsc-visits','uhs','ukidss',
-            'vhs','unwise','spherex-mosaic','spherex-visits','ztf-mosaic','ztf-visits','euclid']
+            '2mass','dss','sdss','spitzer','optical','ps1-visits-v2','nsc-visits-v2','uhs','ukidss',
+            'vhs','unwise','spherex-mosaic','spherex-visits-v2','ztf-mosaic','ztf-visits-v2','euclid-v2']
         checks = {k: dict(status='empty', at=time.time()) for k in keys}
         old = dict(self.card, registration=None)
         core.put_json(self.home/'gallery.json', dict(cards={'unwise': old}, checks=checks))
-        core.put_json(self.home/'survey-footprints.json', [])
-        with patch.object(worker, 'event'), patch.object(worker, 'adjusted', side_effect=AssertionError), \
+        core.put_json(self.home/'footprints-v2.json', dict(colours=[],bands={}))
+        with patch.object(worker.archives, 'searches', return_value=[]), \
+             patch.object(worker, 'event'), patch.object(worker, 'adjusted', side_effect=AssertionError), \
              patch.object(surveys, 'registered', return_value=None), \
              patch.object(surveys, 'local_still', return_value=None), \
              patch.object(surveys, 'cached_unwise', return_value=None), \

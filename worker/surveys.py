@@ -1,5 +1,6 @@
 """Archive and registered-cache adapters. All image coordinates are ICRS TAN."""
 import csv
+import layers
 import hashlib
 import json
 from collections import defaultdict
@@ -57,23 +58,23 @@ def hips(field,key,identifier,bands,epoch,title=None):
 
 def registry(field):
     params=dict(RA=field.ra,DEC=field.dec,SR=field.radius/3600,get='record',fmt='json',
-                expr='dataproduct_type=image && hips_service_url=* && dataproduct_subtype=color',
-                fields='ID,obs_title,obs_collection,hips_pixel_scale,hips_order,t_min,t_max')
+                expr='dataproduct_type=image && hips_service_url=*',
+                fields='ID,obs_title,obs_collection,hips_pixel_scale,hips_order,hips_tile_width,t_min,t_max,dataproduct_subtype')
     results=json.loads(fetch('https://alasky.cds.unistra.fr/MocServer/query',params,timeout=30))
     groups={}
     for row in results:
+        if 'color' not in row.get('dataproduct_subtype','').split():continue
         ident=row['ID']
         # A small finder needs resolved image samples. Exclude catalogue density
         # maps, drawings, alternate releases of the same survey and simulations.
-        scale=float(row.get('hips_pixel_scale') or (58.63 / (512*2**int(row.get('hips_order',0)))))
-        if scale*3600>8 or re.search(r'CONSTELLATIONS|/DM/|/GAIA/|simulat|/Drawing/|/Painting/',ident,re.I): continue
+        if layers.scale_arcsec(row)>8 or re.search(r'CONSTELLATIONS|/DM/|/GAIA/|simulat|/Drawing/|/Painting/',ident,re.I): continue
         if re.search(r'2MASS|PanSTARRS|DES[-/]|/SDSS|UKIDSS|/VHS/|/SPHEREx/|/ZTF/|unWISE|NEOWISER|DSS2',ident,re.I): continue
         group=ident
         if 'Legacy-Surveys' in ident or '/DECaLS/' in ident or 'DECaPS' in ident or '/HSC/' in ident: continue
         elif 'GALEX' in ident: group='galex'
         elif 'allWISE' in ident: group='allwise'
         elif '/NSNS/' in ident: group='nsns'
-        key='hips-'+hashlib.sha256(group.encode()).hexdigest()[:12]
+        key=layers.COLOURS.get(ident,'hips-'+hashlib.sha256(group.encode()).hexdigest()[:12])
         # Use the most recent release for duplicate footprint hits.
         rank=tuple(int(v) for v in re.findall(r'\d+',ident))
         if key in groups and groups[key][0] >=rank: continue
@@ -85,7 +86,7 @@ def registry(field):
         try: epoch=interval([iso(start),iso(end)])+' · survey span' if start and end else 'Mosaic · date unavailable'
         except (ValueError,OverflowError): epoch='Mosaic · date unavailable'
         groups[key]=(rank,(key,title,ident,epoch))
-    return [entry for rank,entry in groups.values()]
+    return dict(colours=[entry for rank,entry in groups.values()],bands=layers.select(results))
 
 def registered(field,key,roots):
     for root in roots:
@@ -190,7 +191,8 @@ def candidates(field,key,des=False):
     # A bad exposure in a top-ranked triplet should not exclude the other
     # visits in an entire survey. Cache failures per exposure for this search.
     invalid=set()
-    for rgb in (('zrg','zig','irg','yzi') if des else ('yzi','zrg','zig','irg','zir')):
+    triples=('zrg','zig','irg','yzi') if des else ('yzi','zrg','zig','irg','zir')
+    for rgb in (*triples, *'yzirg'):
         tries=0
         for early,late in blink.pairs(rows,rgb,1):
             if tries>=12: break
@@ -204,15 +206,16 @@ def candidates(field,key,des=False):
                     bands={}
                     for row in group:
                         try: bands.update(blink.download_visit(key,field.target_tuple,[row],raw,client))
-                        except (optical.NoCoverage,archive.NoCoverage,ValueError,StopIteration):
+                        except (optical.NoCoverage,archive.NoCoverage,ValueError,StopIteration,OSError):
                             invalid.add(row.get('filename') or row.get('exposure'))
                             raise
                     visits.append(bands)
                 root=field.folder/('des-visits' if des else 'registered')
                 if des and not all(str(fits.getheader(BytesIO(v)).get('PROPID',''))=='2012B-0001' for group in visits for v in group.values()):
                     continue
-                doc=blink.build(field.target_tuple,key,rgb,visits,refs,root,min_gap=1)
-            except (optical.NoCoverage,archive.NoCoverage,ValueError,StopIteration):continue
+                motion=(field.target.get('pmra') or 0,field.target.get('pmdec') or 0,field.target.get('epoch'))
+                doc=blink.build(field.target_tuple,key,rgb,visits,refs,root,min_gap=1,motion=motion)
+            except (optical.NoCoverage,archive.NoCoverage,ValueError,StopIteration,OSError):continue
             gif=cached.target_folder(field.key,root)/(doc['product']+'.gif')
             epochs=[interval([iso(a),iso(b)]) for a,b in doc['mjds']]
             result=media(field,key,NAMES[key],' / '.join(rgb),epochs,'Registered, independently dated science exposures',gif.read_bytes())
@@ -235,7 +238,7 @@ def irsa(field,key):
     if file.is_file():raw=file.read_bytes()
     else:
         raw=fetch('https://irsa.ipac.caltech.edu/applications/finderchart/servlet/api',
-                  dict(locstr=f'{field.ra} {field.dec}',subsetsize=max(.5,field.width*1.2/60),survey=survey),timeout=63)
+                  dict(locstr=f'{field.ra} {field.dec}',subsetsize=max(.5,field.width*1.2/60),survey=survey),timeout=30,attempts=1)
     root=ET.fromstring(raw)
     if root.get('status')!='ok':raise RuntimeError(root.findtext('message') or 'IRSA unavailable')
     write(file,raw)
@@ -246,7 +249,7 @@ def irsa(field,key):
         band,dt,url=row
         if urlsplit(url).hostname!='irsa.ipac.caltech.edu':raise ValueError('Unexpected IRSA location')
         cache=field.folder/'irsa'/(hashlib.sha256(url.encode()).hexdigest()[:20]+'.fits')
-        raw=cache.read_bytes() if cache.is_file() else fetch(url,timeout=45)
+        raw=cache.read_bytes() if cache.is_file() else fetch(url,timeout=24,attempts=1)
         plane,h=reproject(raw,field.sky)
         if not cache.exists(): write(cache,raw)
         return band,(dt or h.get('DATE-OBS')),plane

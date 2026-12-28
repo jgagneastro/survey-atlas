@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 import re
 import sys
 from urllib.parse import urlsplit
@@ -14,6 +15,8 @@ from PIL import Image
 from scipy.ndimage import map_coordinates
 
 import filters
+import layers
+import observations as obs
 import surveys as s
 from core import (NoImage, fetch, get_json, put_json, iso, interval, render,
                   reproject, write, inspect_image, composites)
@@ -45,6 +48,7 @@ def one_band(field,identifier):
         if path.exists():
             try:return (sci if fmt=='fits' else png)(path.read_bytes()),fmt
             except Exception:pass
+    failure=None
     for fmt,decoder in options:
         for host in ('alasky','alaskybis'):
             try:
@@ -53,8 +57,9 @@ def one_band(field,identifier):
                 return im,fmt
             except Exception as exc:
                 if isinstance(exc,NoImage):break
+                failure=exc
                 if fmt=='fits' and getattr(getattr(exc,'response',None),'status_code',0) in (400,404,422):break
-    raise NoImage('Single-band image unavailable')
+    raise failure or NoImage('Single-band image unavailable')
 
 def mono(plane,width=None):
     a=np.asarray(plane,dtype=float)
@@ -262,13 +267,47 @@ def load_details(field,card,emit):
             image,fmt=one_band(field,ident)
             return b,'Mosaic',image,ident+' · '+('science FITS' if fmt=='fits' else 'single-band preview')
         parallel([(b,(b,i)) for b,i in ids.items()],retrieve)
-    if key in ('ps1','nsc','des','ukidss','uhs') and not source.startswith(('CDS/','VOXASTRO/','wfau.')):
+    # Retain pass-specific HiPS and other visits even after a static card
+    # has been upgraded to a native blink. One independent sequence per filter.
+    rows=obs.read_rows(field,key)
+    by_filter=obs.grouped(rows)
+    if rows:
+        def select(group):
+            result=obs.comparison(field,group,max_reads=5)
+            return obs.timeline(field,group,result)
+        with ThreadPoolExecutor(3) as pool:
+            jobs={}
+            for (band,channel),group in by_filter.items():
+                # Keep deep references independently accessible even when
+                # a native visit pair in this filter wins the main finder.
+                for deep in (False,True):
+                    subset=[v for v in group if (v.kind=='coadd')==deep]
+                    if subset:jobs[pool.submit(select,subset)]=band
+            for future in as_completed(jobs):
+                try:
+                    item=future.result()
+                    n=len(item['epochs'])
+                    if item.get('visit_issue'):issues.append(item['visit_issue'])
+                    group='Blinks' if n>1 else 'Deep stacks' if item['epochs']==['Deep stack'] else 'Visits'
+                    if Path(item['path']).name==Path(card['path']).name:
+                        sent.add('primary')
+                        continue
+                    seed=sha256((item['path']+item['bands']).encode()).hexdigest()[:18]
+                    if seed not in sent:
+                        emit(dict(item,key='band-'+seed,note=group))
+                        sent.add(seed)
+                except Exception as exc:
+                    issues.append(f'{jobs[future]} · '+('No usable detector' if isinstance(exc,NoImage) else 'Archive cutout unavailable'))
+    offered=layers.options(field,key)
+    if offered:
+        hips(offered)
+    if key in ('ps1','nsc','des','ukidss','uhs') and not card.get('product_kind') and not source.startswith(('CDS/','VOXASTRO/','wfau.')):
         optical(field,card,add)
     elif key=='unwise' and not source.startswith('CDS/'):
         unwise(field,card,add)
     elif key in ('2mass','dss','sdss','spitzer','spherex','ztf','euclid') and source.startswith('IRSA'):
         missions(field,card,add)
-    elif key in s.VIEWER:
+    elif key in s.VIEWER and not card.get('product_kind'):
         layer=key
         if key=='ls-dr11' and 'i' in card['bands'].split(' / '):layer='ls-dr11-south-griz'
         try:planes=viewer_planes(field,layer)
@@ -291,11 +330,11 @@ def load_details(field,card,emit):
             put_json(field.folder/'bands'/(key+'.json'),dict(source=source,usable=usable))
     elif source=='CEFCA/j-plus/J-PLUS-DR4/P':
         parallel(*jplus(field))
-    if not sent:
+    if not sent and not offered:
         options=filters.ids(source)
         if not options and key in s.MOSAICS:options=filters.ids(s.MOSAICS[key][0])
         if options:hips(options)
         elif key=='uhs' and '/UHSDR1/J' in source:hips({'J':source})
     if not sent and not issues:issues.append('The archive provides only the finder shown here for this field.')
     if '/NSNS/' in source:issues.append('The archive provides a combined visual continuum image.')
-    return issues
+    return list(dict.fromkeys(issues))

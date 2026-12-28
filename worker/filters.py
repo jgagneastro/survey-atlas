@@ -30,6 +30,10 @@ RECIPES = {
  'CDS/P/Euclid/ERO/color': ('H / Y / VIS',{'H':'NISP.H','Y':'NISP.Y','VIS':'VIS','J':'NISP.J'}),
 }
 LABELS = {
+ 'CDS/P/VPHAS/DR4/color':'i / r / Hα / g / u',
+ 'CDS/P/MATLAS/color':'i / r / g',
+ 'CDS/P/GALACTICNUCLEUS/DR1/color':'Ks / H / J',
+ 'CDS/P/EROS/color':'red / blue',
  'CEFCA/j-plus/J-PLUS-DR4/P':'iSDSS / rSDSS / gSDSS',
  'CDS/P/Skymapper-color-IRG':'i / r / g',
  'CDS/P/ULTRAVISTA/color/KsJY':'Ks / J / Y',
@@ -51,8 +55,6 @@ def ids(source):
         return {k:base+v for k,v in suffixes.items()}
     if '/CFHTLS/' in source and source.endswith('/ugi'):
         return {b:source.rsplit('/',2)[0]+'/'+b for b in 'igurz'}
-    if source=='VOXASTRO/P/UKIDSS/JHK/color':
-        return {b:'wfau.roe.ac.uk/P/UKIDSS/LAS/'+b for b in ('K','H','J1','Y')}
     if source=='VOXASTRO/P/VHS/JKs/color':
         return {b:'wfau.roe.ac.uk/P/VISTA/VHS/'+b[0] for b in ('Ks','J','H','Y')}
     if source=='CDS/P/Skymapper-color-IRG':
@@ -76,6 +78,7 @@ def band_name(key,name):
     return name.strip()
 
 def annotate(field,card):
+    if card.get('product_kind'):return card
     source=card['source'];key=card['key'];bands=card['bands']
     if key in ('ls-dr10','ls-dr11','hsc-dr3','decaps2'):
         four=(key=='ls-dr10' or 'DESI-Legacy-Surveys/DR11' in source) and field.dec<32.375
@@ -84,7 +87,7 @@ def annotate(field,card):
         # its nominal recipe. DR11 HiPS and the default viewer differ.
         check=get_json(field.folder/'bands'/(key+'.json'))
         if check and source==check['source'] and check['usable']:bands=' / '.join(check['usable'])
-    elif source in RECIPES or key.startswith('hips-'):bands=label(source)
+    elif source in RECIPES or source in LABELS or key.startswith('hips-'):bands=label(source)
     elif bands=='Single band':bands='Filter undocumented'
     else:bands=' / '.join(band_name(key,s.strip()) for s in bands.split('/'))
     return {**card,'bands':bands}
